@@ -21,16 +21,16 @@ function setup(t) {
     on(name, cb) { events[name] = data => cb(data ?? {}, ctx); },
     exec(cmd, args, options) {
       calls.push([cmd, ...args]);
-      return new Promise(resolve => execFile(cmd, args, options, (err, stdout) => resolve({ code: err?.code ?? 0, stdout })));
+      return new Promise(resolve => execFile(cmd, args, options, (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout, stderr })));
     },
   };
   const ctx = { cwd, mode: 'tui', hasUI: true, isIdle: () => true,
-    ui: { confirm: async () => true, notify: (...a) => notices.push(a), editor: async (_, s) => s, select: async (_, choices) => choices[1] },
+    ui: { confirm: async () => true, input: async () => undefined, notify: (...a) => notices.push(a), editor: async (_, s) => s, select: async (_, choices) => choices[1] },
     sessionManager: { getBranch: () => [
       { role: 'user', content: 'unrelated history' }, { role: 'user', content: 'add file\npassword=private-value' },
       { role: 'assistant', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'old line\n1\n2\n3\n4\n5\n6' }] },
     ].map(message => ({ type: 'message', message })) },
-    model: {}, modelRegistry: {},
+    modelRegistry: {},
   };
   extension(pi);
   return { git, write, commands, events, ctx, notices, calls, pi };
@@ -39,6 +39,7 @@ function setup(t) {
 test('settled: new isolated request, filtered context, no repeat for unchanged files', async t => {
   const { git, write, ctx, events } = setup(t);
   let request;
+  ctx.model = {};
   ctx.modelRegistry.complete = async (_, input, options) => {
     request = { input, options };
     return { stopReason: 'stop', content: [{ type: 'text', text: 'feat: add file' }] };
@@ -84,6 +85,7 @@ test('aborted, disabled, rejected and noninteractive paths never stage', async t
 test('shutdown cancels in-flight model generation without committing', async t => {
   const { ctx, write, git, commands, events, calls } = setup(t);
   write('a'); git('add', 'a');
+  ctx.model = {};
   ctx.modelRegistry.complete = async (_, input, { signal }) => {
     events.session_shutdown();
     signal.throwIfAborted();
@@ -96,6 +98,7 @@ test('shutdown cancels in-flight model generation without committing', async t =
 test('failed generation falls back; changed index blocks confirmed commit', async t => {
   const { ctx, write, git, commands, notices } = setup(t);
   write('a'); git('add', 'a');
+  ctx.model = {};
   ctx.modelRegistry.complete = async () => { throw Error('private-value'); };
   ctx.ui.editor = async () => 'custom';
   ctx.ui.confirm = async () => { write('a', 'edited'); git('add', 'a'); return true; };
@@ -103,6 +106,149 @@ test('failed generation falls back; changed index blocks confirmed commit', asyn
   assert.deepEqual(notices.map(n => n[1]), ['info', 'warning', 'error']);
   assert.doesNotMatch(JSON.stringify(notices), /private-value/);
   assert.equal(git('status', '--porcelain'), 'A  a');
+});
+
+test('missing Git identity reports repository-local setup and preserves the index', async t => {
+  const { git, write, commands, notices, pi } = setup(t);
+  write('a'); git('add', 'a');
+  const exec = pi.exec;
+  pi.exec = (cmd, args, options) => args[0] === 'commit'
+    ? exec(cmd, ['-c', 'user.name=', ...args], options)
+    : exec(cmd, args, options);
+  await commands.commit('test');
+  assert.match(notices.at(-1)[0], /git commit 失败 \(128\).*git config --local user\.name.*user\.email/);
+  assert.equal(git('status', '--porcelain'), 'A  a');
+});
+
+test('missing origin and an unborn branch have distinct hints', async t => {
+  const { git, write, commands, notices } = setup(t);
+  await commands.push();
+  assert.match(notices.at(-1)[0], /首次提交/);
+  write('a'); git('add', 'a'); git('commit', '-qm', 'first');
+  await commands.push();
+  assert.match(notices.at(-1)[0], /未配置 origin/);
+});
+
+test('same exit code can yield different hints; termination is handled first', async t => {
+  const { git, write, commands, notices, pi } = setup(t);
+  write('a'); git('add', 'a');
+  const exec = pi.exec;
+  for (const [result, hint] of [
+    [{ code: 128, stderr: "fatal: Unable to create '.git/index.lock': File exists." }, /Git 锁/],
+    [{ code: 128, stderr: 'fatal: Committing is not possible because you have unmerged files.' }, /未解决的冲突/],
+    [{ code: 128, stderr: 'error: gpg failed to sign the data' }, /签名失败/],
+    [{ code: 143, killed: true, stderr: 'Author identity unknown' }, /超时或中断/],
+    [{ code: 143, killed: true, truncated: true, stderr: 'Author identity unknown' }, /输出超过/],
+  ]) {
+    pi.exec = (cmd, args, options) => args[0] === 'commit' ? result : exec(cmd, args, options);
+    await commands.commit('test');
+    assert.equal(notices.at(-1)[1], 'error');
+    assert.match(notices.at(-1)[0], hint);
+  }
+  assert.equal(git('status', '--porcelain'), 'A  a');
+});
+
+test('unknown subprocess errors never echo hook output or commit arguments', async t => {
+  const { git, write, commands, notices, pi } = setup(t);
+  write('a'); git('add', 'a');
+  const exec = pi.exec;
+  pi.exec = (cmd, args, options) => args[0] === 'commit'
+    ? { code: 1, stderr: 'hook rejected: arbitrary-sensitive-value', stdout: args.at(-1) }
+    : exec(cmd, args, options);
+  await commands.commit('private commit text');
+  assert.match(notices.at(-1)[0], /git commit 失败 \(1\).*提交钩子/);
+  assert.doesNotMatch(notices.at(-1)[0], /arbitrary-sensitive-value|private commit text/);
+});
+
+function diagnosticAnswer(needsContext = false) {
+  return { stopReason: 'stop', content: [{ type: 'text', text: JSON.stringify({
+    cause: '可能是仓库策略拒绝。', nextStep: '检查失败是否只发生在这个仓库。', needsContext,
+  }) }] };
+}
+
+test('AI diagnoses an unknown failure without logs and asks for optional context once', async t => {
+  const { git, write, commands, notices, pi, ctx } = setup(t);
+  write('a'); git('add', 'a');
+  const exec = pi.exec;
+  let attempts = 0;
+  pi.exec = (cmd, args, options) => {
+    if (args[0] !== 'commit') return exec(cmd, args, options);
+    attempts++;
+    return { code: 1, stderr: 'arbitrary-hook-secret', stdout: args.at(-1) };
+  };
+  ctx.model = {};
+  const requests = [], prompts = [];
+  ctx.modelRegistry.complete = async (_, input, options) => {
+    requests.push([input, options]);
+    return diagnosticAnswer(true);
+  };
+  ctx.ui.input = async title => { prompts.push(title); return '仅在这个仓库复现\npassword=do-not-send'; };
+  await commands.commit('private commit text');
+  assert.equal(requests.length, 2);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /将发送给 AI/);
+  assert.notEqual(requests[0][1].sessionId, requests[1][1].sessionId);
+  assert.match(JSON.stringify(requests[0][0]), /git commit 失败/);
+  assert.doesNotMatch(JSON.stringify(requests), /arbitrary-hook-secret|private commit text|unrelated history|do-not-send/);
+  assert.match(JSON.stringify(requests[1][0]), /仅在这个仓库复现/);
+  assert.match(notices.at(-1)[0], /AI 排查建议/);
+  assert.equal(attempts, 1);
+  assert.equal(git('status', '--porcelain'), 'A  a');
+});
+
+test('AI diagnoses missing identity; confirmed inputs stay local and commit is not retried', async t => {
+  const { git, write, commands, notices, pi, ctx } = setup(t);
+  write('a'); git('add', 'a');
+  const exec = pi.exec;
+  let attempts = 0;
+  pi.exec = (cmd, args, options) => {
+    if (args[0] === 'commit') {
+      attempts++;
+      return exec(cmd, ['-c', 'user.name=', ...args], options);
+    }
+    return exec(cmd, args, options);
+  };
+  ctx.model = {};
+  const requests = [], answers = ['Private Local Name', 'private@example.invalid'];
+  ctx.modelRegistry.complete = async (_, input) => { requests.push(input); return diagnosticAnswer(true); };
+  ctx.ui.input = async () => answers.shift();
+  await commands.commit('test');
+  assert.equal(requests.length, 1);
+  assert.match(JSON.stringify(requests), /Git 提交身份缺失/);
+  assert.doesNotMatch(JSON.stringify(requests), /Private Local Name|private@example.invalid/);
+  assert.equal(git('config', '--local', 'user.name'), 'Private Local Name');
+  assert.equal(git('config', '--local', 'user.email'), 'private@example.invalid');
+  assert.equal(attempts, 1);
+  assert.equal(git('status', '--porcelain'), 'A  a');
+  assert.match(notices.at(-1)[0], /重新运行 \/commit/);
+});
+
+test('provider errors preserve the local hint and do not expose the provider error', async t => {
+  const { commands, ctx, notices } = setup(t);
+  ctx.model = {};
+  ctx.modelRegistry.complete = async () => { throw new Error('sensitive-provider-error'); };
+  await commands.push();
+  assert.match(notices[0][0], /首次提交/);
+  assert.match(notices.at(-1)[0], /AI 暂时未能/);
+  assert.doesNotMatch(JSON.stringify(notices), /sensitive-provider-error/);
+});
+
+test('cancelling AI diagnosis leaves no follow-up prompts or stale operation', async t => {
+  const { commands, events, ctx, notices } = setup(t);
+  ctx.model = {};
+  ctx.modelRegistry.complete = async (_, input, { signal }) => {
+    events.session_shutdown();
+    assert.equal(signal.aborted, true);
+    return diagnosticAnswer(true);
+  };
+  let prompts = 0;
+  ctx.ui.input = async () => { prompts++; };
+  await commands.push();
+  assert.equal(prompts, 0);
+  assert.doesNotMatch(JSON.stringify(notices), /AI 排查建议/);
+  ctx.model = undefined;
+  await commands.push();
+  assert.match(notices.at(-1)[0], /首次提交/);
 });
 
 test('PR checks remote head and passes reviewed fields to gh without a shell', async t => {

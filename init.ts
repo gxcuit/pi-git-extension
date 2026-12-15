@@ -6,8 +6,10 @@ import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
+import { GitError, GitCommandError, commandFailure, gitOperation } from './git-errors.ts';
+import type { GitUI } from './git-window.ts';
+
 const exec = promisify(execFile);
-export class GitError extends Error {}
 
 function transport(url: string) {
   // No URL credentials, query strings, local transports or remote helper syntax.
@@ -30,11 +32,11 @@ async function keyCommand(value: string) {
   return `ssh -o IdentitiesOnly=yes -i '${path.replaceAll("'", "'\\''")}'`;
 }
 
-async function terminalAuth(ctx: ExtensionContext, retry: () => Promise<boolean>) {
+async function terminalAuth(ctx: ExtensionContext, ui: GitUI, retry: () => Promise<boolean>) {
   if (ctx.mode !== 'tui' || !process.stdin.isTTY) {
     throw new GitError('请先通过系统 Git 凭据管理器登录，然后重新执行 /init。');
   }
-  return ctx.ui.custom<boolean>(async (tui, _theme, _kb, done) => {
+  return ui.custom<boolean>(async (tui, _theme, _kb, done) => {
     tui.stop();
     let ok = false;
     try {
@@ -49,27 +51,37 @@ async function terminalAuth(ctx: ExtensionContext, retry: () => Promise<boolean>
   });
 }
 
-export async function initialize(ctx: ExtensionContext, signal: AbortSignal, arg: string) {
-  const { cwd, ui } = ctx;
+export async function initialize(ctx: ExtensionContext, ui: GitUI, signal: AbortSignal, arg: string,
+  diagnoseCheck: (error: GitCommandError) => Promise<void>) {
+  const { cwd } = ctx;
   if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY'].some(k => process.env[k])) {
     throw new GitError('检测到自定义 Git 工作区环境变量，请在普通项目目录中运行 /init。');
   }
   const ask = (title: string, body: string) => ui.confirm(title, body, { signal, timeout: 120000 });
-  const git = async (args: string[], dir = cwd, env: NodeJS.ProcessEnv = {}) => {
+  const git = async (args: string[], dir = cwd, env: NodeJS.ProcessEnv = {}, allowMissing = false) => {
     signal.throwIfAborted();
-    const result = await exec('git', args, { cwd: dir, signal, timeout: 60000, maxBuffer: 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', GCM_INTERACTIVE: 'never', ...env } });
-    return result.stdout.trimEnd();
-  };
-  const optional = async (args: string[]) => git(args).catch(e => {
-    if (e.code === 1) return '';
-    throw e;
-  });
-  const root = await git(['rev-parse', '--show-toplevel']).catch(async e => {
-    if (e.code !== 128 || await stat(join(cwd, '.git')).catch(() => undefined) ||
-        await git(['rev-parse', '--git-dir']).then(() => true, () => false)) {
-      throw new GitError('无法确认工作区，请先检查 Git 仓库状态。');
+    const operation = gitOperation(args);
+    try {
+      const result = await exec('git', args, { cwd: dir, signal, timeout: 60000, maxBuffer: 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', GCM_INTERACTIVE: 'never', ...env } });
+      signal.throwIfAborted();
+      return result.stdout.trimEnd();
+    } catch (e) {
+      signal.throwIfAborted();
+      const failure = e as { code?: string | number; killed?: boolean; stderr?: string; stdout?: string };
+      if (allowMissing && failure.code === 1 && !failure.stderr?.trim()) return '';
+      if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new GitCommandError(`git ${operation} 输出过大，操作已中止；请检查实际状态。`, 'output-limit');
+      if (failure.killed) throw new GitCommandError(`git ${operation} 超时或中断，请检查实际状态再重试。`, 'interrupted');
+      // Do not include execFile's error message: it can contain the full command line.
+      const output = typeof failure.code === 'string' ? `spawn git ${failure.code}` : `${failure.stderr ?? ''}\n${failure.stdout ?? ''}`;
+      throw commandFailure('git', operation, failure.code ?? '未知', output);
     }
+  };
+  const optional = (args: string[]) => git(args, cwd, {}, true);
+  const root = await git(['rev-parse', '--show-toplevel'], cwd, { LC_ALL: 'C' }).catch(async e => {
+    if (!(e instanceof GitCommandError) || !e.notRepository || await stat(join(cwd, '.git')).catch(() => undefined) ||
+        await git(['rev-parse', '--git-dir']).then(() => true, () => false)) throw e;
+    signal.throwIfAborted();
     return '';
   });
   if (root && await realpath(root) !== await realpath(cwd)) throw new GitError('当前目录位于现有仓库内，请在项目根目录运行 /init。');
@@ -131,25 +143,35 @@ export async function initialize(ctx: ExtensionContext, signal: AbortSignal, arg
           readable = true;
         }
         await git(['push', '--dry-run', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', url, target], source, env);
-        return true;
+        return undefined;
       } catch (e) {
         signal.throwIfAborted();
-        if ((e as { killed?: boolean }).killed) throw new GitError('权限检查超时。');
-        return false;
+        if (!(e instanceof GitCommandError)) throw e;
+        return e;
       }
     };
-    if (!await verify()) {
-      const reason = readable ? '可读取，但推送检查未通过。' : '读取失败，请检查网络、仓库地址、权限及 SSH 主机指纹。';
+    const failure = await verify();
+    if (failure) {
+      if (typeof failure.code !== 'number') throw failure;
+      await diagnoseCheck(failure);
+      const reason = `${readable ? '可读取，但推送检查未通过。' : '读取检查未通过。'}\n${failure.message}`;
       if (protocol === 'https') {
         if (!await ask('使用 Git 登录并重试？', `${reason}\nGit 将请求用户名和密码或 Token，凭据由系统 Git 管理。`)) return;
-        if (!await terminalAuth(ctx, () => verify(true))) throw new GitError('认证或推送检查未通过，未修改 origin。');
+        let retryFailure: GitCommandError | undefined;
+        await terminalAuth(ctx, ui, async () => {
+          retryFailure = await verify(true);
+          return !retryFailure;
+        });
+        signal.throwIfAborted();
+        if (retryFailure) throw retryFailure;
       } else {
         if (process.env.GIT_SSH_COMMAND) throw new GitError(`${reason} 请先检查环境变量 GIT_SSH_COMMAND，它优先于本地 SSH 配置。`);
         const path = await ui.input(`${reason}\n指定 SSH 私钥路径（不要粘贴私钥）`, '~/.ssh/id_ed25519', { signal });
         if (!path?.trim()) return;
         ssh = await keyCommand(path.trim());
         if (!await ask('使用并保存此 SSH 设置？', `${ssh}\n验证成功后写入本仓库 core.sshCommand，影响所有 SSH 远端。`)) return;
-        if (!await verify()) throw new GitError('SSH 检查未通过，请检查权限、已知主机和 ssh-agent，未修改 origin。');
+        const retryFailure = await verify();
+        if (retryFailure) throw retryFailure;
       }
     }
   } finally {

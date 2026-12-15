@@ -5,6 +5,7 @@ import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import extension from '../index.ts';
+import { KeybindingsManager, TUI_KEYBINDINGS } from '@earendil-works/pi-tui';
 
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-init-test-'));
@@ -32,8 +33,19 @@ esac\n`, { mode: 0o700 });
   } };
   const commands = {};
   extension({ on() {}, registerCommand(name, def) { commands[name] = args => def.handler(args, ctx); } });
-  return { dir, remote, git, notices, ui: ctx.ui, init: commands.init };
+  return { dir, remote, git, notices, ctx, ui: ctx.ui, init: commands.init };
 }
+
+test('init distinguishes unsafe ownership from a missing repository', async t => {
+  const { dir, init, ui, notices } = setup(t);
+  writeFileSync(join(dir, 'git'), "#!/bin/sh\nprintf '%s\\n' 'fatal: detected dubious ownership in repository' >&2\nexit 128\n", { mode: 0o700 });
+  let prompted = false;
+  ui.confirm = async () => { prompted = true; return true; };
+  await init('git@host.invalid:org/example.git');
+  assert.equal(prompted, false);
+  assert.equal(existsSync(join(dir, '.git')), false);
+  assert.match(notices.at(-1)[0], /所有权/);
+});
 
 test('fresh repo: checks both services, leaves local and remote refs empty', async t => {
   const { git, init, remote, notices } = setup(t);
@@ -62,13 +74,24 @@ test('SSH retry verifies path, persists only local config, retains existing bran
 });
 
 test('read-only remote: cancelling key selection preserves existing origin', async t => {
-  const { git, init, ui } = setup(t);
+  const { git, init, ui, ctx } = setup(t);
   git('init', '-q', '-b', 'work');
   git('remote', 'add', 'origin', 'git@host.invalid:org/old.git');
+  const flow = [];
+  let diagnosticInput;
+  ctx.model = {};
+  ctx.modelRegistry = { complete: async (_, input) => {
+    flow.push('diagnose');
+    diagnosticInput = JSON.stringify(input);
+    return { stopReason: 'stop', content: [{ type: 'text', text: '{"cause":"写权限不足","nextStep":"检查权限","needsContext":true}' }] };
+  } };
   let prompt;
-  ui.input = async title => { prompt = title; return undefined; };
+  ui.input = async title => { flow.push('input'); prompt = title; return undefined; };
   await init('ssh://git@host.invalid/org/readonly.git');
-  assert.match(prompt, /可读取/);
+  assert.deepEqual(flow, ['diagnose', 'input']);
+  assert.match(diagnosticInput, /git push 失败/);
+  assert.doesNotMatch(diagnosticInput, /host.invalid|readonly/);
+  assert.match(prompt, /可读取.*推送检查未通过/);
   assert.equal(git('remote', 'get-url', 'origin'), 'git@host.invalid:org/old.git');
 });
 
@@ -86,13 +109,31 @@ exec '${realGit}' "$@"\n`, { mode: 0o700 });
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
   t.after(() => { if (tty) Object.defineProperty(process.stdin, 'isTTY', tty); else delete process.stdin.isTTY; });
   const events = [];
-  ui.custom = async factory => {
-    let ok;
-    await factory({ stop: () => events.push('stop'), start: () => events.push('start'), requestRender() {} }, null, null, result => { ok = result; });
-    return ok;
+  const tui = { terminal: { rows: 24 }, stop: () => events.push('stop'), start: () => events.push('start'), requestRender() {} };
+  ui.custom = async (factory, options) => {
+    if (!options?.overlay) {
+      let ok;
+      await factory(tui, null, null, result => { ok = result; });
+      return ok;
+    }
+    return new Promise(resolve => {
+      let timer;
+      const panel = factory(tui, { fg: (_, text) => text }, new KeybindingsManager(TUI_KEYBINDINGS), () => {
+        clearInterval(timer);
+        panel.dispose();
+        resolve();
+      });
+      t.after(() => clearInterval(timer));
+      options.onHandle({ setHidden: hidden => events.push(hidden ? 'hide' : 'show') });
+      timer = setInterval(() => {
+        const screen = panel.render(85).join('\n');
+        if (screen.includes('› 取消')) { panel.handleInput('\x1b[B'); panel.handleInput('\r'); }
+        else if (screen.includes('Enter / Esc 关闭')) panel.handleInput('\r');
+      }, 5);
+    });
   };
   await init('https://host.invalid/org/repo.git');
-  assert.deepEqual(events, ['stop', 'start']);
+  assert.deepEqual(events, ['hide', 'stop', 'start', 'show']);
   assert.equal(git('remote', 'get-url', 'origin'), 'https://host.invalid/org/repo.git');
   assert.doesNotMatch(JSON.stringify(notices), /sensitive-error/);
 });
