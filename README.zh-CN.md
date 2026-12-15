@@ -4,15 +4,39 @@
 
 面向 Pi 1.10.0 的 Git 扩展。使用斜杠命令和 UI，不注册模型工具，不向主对话追加消息。
 
-## 使用
+## 安装
 
-切换到一个已有的 Git 仓库，临时启动：
+需要 Git。创建 PR 还需安装 GitHub CLI，并运行 `gh auth login` 登录。
+
+从 GitHub 安装，之后启动 Pi 时可以直接使用：
 
 ```sh
-pi -e /home/gao/pi-git-extension/index.ts
+pi install git:github.com/gxcuit/pi-git-extension
 ```
 
-长期使用可执行 `pi install /home/gao/pi-git-extension`，然后重启 Pi。安装到其他位置时替换路径。需要 Git；创建 PR 还需要安装 GitHub CLI 并完成 `gh auth login`。
+默认写入 Pi 的用户设置。如果只想在一个项目里使用，请进入目标仓库后运行：
+
+```sh
+pi install git:github.com/gxcuit/pi-git-extension -l
+```
+
+项目级安装会写入 `.pi/settings.json`，Pi 只在你信任该项目后才加载扩展。如果已经把扩展克隆到本地，也可以从本地目录安装：
+
+```sh
+pi install /path/to/pi-git-extension
+```
+
+将示例路径换成实际目录。Pi 会从原目录加载扩展，不会复制一份。安装后，在要使用扩展的仓库中重启 Pi。可用 `pi list` 查看已安装的包。
+
+### 临时试用
+
+进入要使用扩展的仓库，只为本次运行加载扩展：
+
+```sh
+pi -e /path/to/pi-git-extension/index.ts
+```
+
+## 使用
 
 | 命令 | 行为 |
 | --- | --- |

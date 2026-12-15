@@ -4,15 +4,39 @@ English · [简体中文](README.zh-CN.md)
 
 A Git extension for Pi 1.10.0. It uses slash commands and dialogs, registers no model tools, and adds no messages to the main conversation.
 
-## Usage
+## Installation
 
-From an existing Git repository, load the extension for one run:
+Git is required. To create pull requests, also install GitHub CLI and sign in with `gh auth login`.
+
+Install from GitHub to use the extension in future Pi sessions:
+
+```sh
+pi install git:github.com/gxcuit/pi-git-extension
+```
+
+By default, Pi saves the package in your user settings. To install it for just one project, run this from the target repository:
+
+```sh
+pi install git:github.com/gxcuit/pi-git-extension -l
+```
+
+Pi saves the project install in `.pi/settings.json` and loads it only after you trust the project. If you already have a local checkout of the extension, you can install from that directory instead:
+
+```sh
+pi install /path/to/pi-git-extension
+```
+
+Replace the path with the location of your checkout. Pi loads the extension from that location rather than copying it. After installing, restart Pi in the repository where you want to use it. Run `pi list` to check your installed packages.
+
+### Try it without installing
+
+From the repository where you want to use the extension, load it for one run:
 
 ```sh
 pi -e /path/to/pi-git-extension/index.ts
 ```
 
-To install it for future sessions, run `pi install /path/to/pi-git-extension` and restart Pi. Git is required. To create pull requests, also install GitHub CLI and sign in with `gh auth login`.
+## Usage
 
 | Command | Behavior |
 | --- | --- |
