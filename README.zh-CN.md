@@ -1,4 +1,4 @@
-# pi-git-assistant
+# pi-git-extension
 
 [English](README.md) · 简体中文
 
@@ -8,13 +8,19 @@
 
 需要 Git。创建 PR 还需安装 GitHub CLI，并运行 `gh auth login` 登录。
 
-从 GitHub 安装，之后启动 Pi 时可以直接使用：
+发布到 npm 后，可以这样安装：
+
+```sh
+pi install npm:pi-git-extension
+```
+
+也可以直接从 GitHub 安装：
 
 ```sh
 pi install git:github.com/gxcuit/pi-git-extension
 ```
 
-默认写入 Pi 的用户设置。如果只想在一个项目里使用，请进入目标仓库后运行：
+默认写入 Pi 的用户设置。两种安装来源均可加 `-l`，只在目标项目中安装。例如，在目标仓库中运行：
 
 ```sh
 pi install git:github.com/gxcuit/pi-git-extension -l
@@ -33,7 +39,7 @@ pi install /path/to/pi-git-extension
 进入要使用扩展的仓库，只为本次运行加载扩展：
 
 ```sh
-pi -e /path/to/pi-git-extension/index.ts
+pi -e /path/to/pi-git-extension
 ```
 
 ## 使用
@@ -101,3 +107,21 @@ Git 命令意外失败时，扩展先给出本地提示，再自动用当前模�
 ## 开发
 
 使用 Node.js 22.13+，执行 `npm ci`、`npm run check`、`npm test`。测试使用临时仓库和本地裸远端，模拟模型与 GitHub API 交互，不向外部仓库发布。
+
+### 发布到 npm
+
+[Pi 扩展目录](https://pi.dev/packages) 收录带有 `pi-package` 关键字的公开 npm 包。直接从 GitHub 安装不会让扩展进入目录。
+
+完成上述开发检查后，使用有发布权限的 npm 账号运行：
+
+```sh
+npm pack --dry-run
+npm publish --access public
+npm view pi-git-extension name version keywords --registry=https://registry.npmjs.org/
+```
+
+确认 npm 已显示该版本后，在 Pi 扩展目录搜索 `pi-git-extension`。新版本可能需要等一段时间才会被收录。
+
+## 许可证
+
+[MIT](LICENSE)

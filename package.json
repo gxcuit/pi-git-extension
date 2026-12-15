@@ -1,10 +1,29 @@
 {
-  "name": "pi-git-assistant",
+  "name": "pi-git-extension",
   "version": "0.1.0",
+  "description": "Git commands and dialogs for Pi: initialize repositories, draft commit messages, push branches, and open GitHub pull requests.",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gxcuit/pi-git-extension.git"
+  },
+  "homepage": "https://github.com/gxcuit/pi-git-extension#readme",
+  "bugs": {
+    "url": "https://github.com/gxcuit/pi-git-extension/issues"
+  },
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "pi-extension",
+    "git",
+    "github",
+    "commit",
+    "pull-request"
   ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
   "files": [
     "index.ts",
     "init.ts",

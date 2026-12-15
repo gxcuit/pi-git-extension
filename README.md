@@ -1,4 +1,4 @@
-# pi-git-assistant
+# pi-git-extension
 
 English · [简体中文](README.zh-CN.md)
 
@@ -8,13 +8,19 @@ A Git extension for Pi 1.10.0. It uses slash commands and dialogs, registers no 
 
 Git is required. To create pull requests, also install GitHub CLI and sign in with `gh auth login`.
 
-Install from GitHub to use the extension in future Pi sessions:
+Once the package is published to npm, install it with:
+
+```sh
+pi install npm:pi-git-extension
+```
+
+You can also install directly from GitHub:
 
 ```sh
 pi install git:github.com/gxcuit/pi-git-extension
 ```
 
-By default, Pi saves the package in your user settings. To install it for just one project, run this from the target repository:
+By default, Pi saves the package in your user settings. For either source, add `-l` to install only for the target project. For example:
 
 ```sh
 pi install git:github.com/gxcuit/pi-git-extension -l
@@ -33,7 +39,7 @@ Replace the path with the location of your checkout. Pi loads the extension from
 From the repository where you want to use the extension, load it for one run:
 
 ```sh
-pi -e /path/to/pi-git-extension/index.ts
+pi -e /path/to/pi-git-extension
 ```
 
 ## Usage
@@ -101,3 +107,21 @@ If the commit identity is missing, Pi can prompt for a name and email and ask yo
 ## Development
 
 Use Node.js 22.13 or later. Run `npm ci`, `npm run check`, and `npm test`. Tests use disposable repositories and local bare remotes, with model and GitHub interactions mocked. They do not publish to external repositories.
+
+### Publish to npm
+
+The [Pi package catalog](https://pi.dev/packages) indexes public npm packages tagged `pi-package`. Installing from GitHub does not create a catalog listing.
+
+After the development checks pass, use an npm account with publish access:
+
+```sh
+npm pack --dry-run
+npm publish --access public
+npm view pi-git-extension name version keywords --registry=https://registry.npmjs.org/
+```
+
+Once npm shows the release, search the Pi catalog for `pi-git-extension`. The catalog may take some time to pick up a new release.
+
+## License
+
+[MIT](LICENSE)
