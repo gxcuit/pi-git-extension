@@ -41,16 +41,23 @@ Official references:
 - Avoid destructive operations by default.
 - Do not treat extension-level checks as an operating-system security boundary.
 
-## 5. Verification
+## 5. Localization
+
+- Keep extension-owned user-facing text in both catalogs in `i18n.ts`, including command descriptions, TUI/RPC dialogs, terminal prompts, Git error hints, and model prompts. Use typed message functions for interpolated values.
+- Resolve the locale once per extension load: `PI_GIT_LOCALE` overrides the first nonblank value of `LC_ALL`, `LC_MESSAGES`, and `LANG`. Support English and Simplified Chinese, with English as the fallback.
+- Do not translate command names, Git arguments, model JSON keys, or user data. Keep subprocess diagnostics free of raw output and credentials. When Pi APIs return a displayed choice as text, compare it with the same localized catalog value, not a hard-coded translation.
+- Keep `README.md` (English) and `README.zh-CN.md` (Simplified Chinese) in sync and include new runtime localization files in the package manifest. Test localization with an explicit locale rather than the developer's environment.
+
+## 6. Verification
 
 Before declaring implementation complete:
 
 - Run TypeScript type checking.
-- Run relevant unit tests.
+- Run relevant unit tests, including both locales for changed UI flows.
 - Test loading the extension with `pi -e`.
 - Verify registered commands, tools, and event handlers.
 - Test failure handling and cancellation.
-- Check package structure and dependencies.
+- Check package structure and dependencies with `npm pack --dry-run`.
 - Report any unverified functionality or compatibility limitations.
 
 Do not claim that an extension is compliant or working unless the relevant checks have been performed.

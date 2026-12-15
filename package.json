@@ -9,7 +9,9 @@
     "index.ts",
     "init.ts",
     "git-errors.ts",
-    "git-window.ts"
+    "git-window.ts",
+    "i18n.ts",
+    "README.zh-CN.md"
   ],
   "pi": {
     "extensions": [

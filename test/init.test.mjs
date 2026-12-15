@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import extension from '../index.ts';
+import { loadExtension } from './load-extension.mjs';
 import { KeybindingsManager, TUI_KEYBINDINGS } from '@earendil-works/pi-tui';
 
-function setup(t) {
+function setup(t, locale) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-init-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -32,7 +32,7 @@ esac\n`, { mode: 0o700 });
     confirm: async () => true, notify: (text, level) => notices.push([text, level]),
   } };
   const commands = {};
-  extension({ on() {}, registerCommand(name, def) { commands[name] = args => def.handler(args, ctx); } });
+  loadExtension({ on() {}, registerCommand(name, def) { commands[name] = args => def.handler(args, ctx); } }, locale);
   return { dir, remote, git, notices, ctx, ui: ctx.ui, init: commands.init };
 }
 
@@ -56,6 +56,22 @@ test('fresh repo: checks both services, leaves local and remote refs empty', asy
   assert.equal(git('symbolic-ref', '--short', 'HEAD'), 'main');
   assert.equal(git('for-each-ref'), '');
   assert.equal(git('--git-dir', remote, 'for-each-ref'), '');
+});
+
+test('English init uses the displayed choice to verify the existing origin', async t => {
+  const { git, init, notices, ui } = setup(t, 'en');
+  const url = 'git@host.invalid:org/example.git';
+  git('init', '-q', '-b', 'work');
+  git('remote', 'add', 'origin', url);
+  ui.select = async (title, choices) => {
+    assert.equal(title, 'Existing origin');
+    assert.deepEqual(choices, ['Cancel', 'Check current URL', 'Change URL']);
+    return choices[1];
+  };
+  await init('');
+  assert.match(notices.at(-1)[0], /Read and push preflight checks passed/);
+  assert.equal(git('remote', 'get-url', 'origin'), url);
+  assert.equal(git('symbolic-ref', '--short', 'HEAD'), 'work');
 });
 
 test('SSH retry verifies path, persists only local config, retains existing branch', async t => {

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { visibleWidth, KeybindingsManager, TUI_KEYBINDINGS } from '@earendil-works/pi-tui';
 import { withGitWindow } from '../git-window.ts';
+import { getMessages } from '../i18n.ts';
+
+const zh = getMessages('zh-CN');
+const en = getMessages('en');
 
 function host() {
   let panel, renders = 0;
@@ -35,7 +39,7 @@ async function waitFor(predicate) {
 test('overlay keeps confirmation, text entry and result together', async () => {
   const h = host(), ctrl = new AbortController();
   let confirmed, input, result;
-  const work = withGitWindow(h.ctx, '/commit', ctrl.signal, () => ctrl.abort(), async ui => {
+  const work = withGitWindow(h.ctx, '/commit', ctrl.signal, () => ctrl.abort(), zh, async ui => {
     confirmed = await ui.confirm('提交到 main？', '中文文件名'.repeat(80));
     input = await ui.input('Git 提交姓名');
     result = await ui.editor('编辑提交信息', 'fix: 描述');
@@ -61,10 +65,26 @@ test('overlay keeps confirmation, text entry and result together', async () => {
   assert.ok(h.renders() > 0);
 });
 
+test('English overlay displays localized choices and keeps cancel as the default', async () => {
+  const h = host(), ctrl = new AbortController();
+  let approved;
+  const work = withGitWindow(h.ctx, '/push', ctrl.signal, () => ctrl.abort(), en, async ui => {
+    approved = await ui.confirm('Push the current branch?', 'origin');
+  });
+  await waitFor(() => h.render().join().includes('› Cancel'));
+  assert.match(h.render().join(), /Confirm/);
+  assert.match(h.render().join(), /Enter confirm · Esc cancel/);
+  h.key('\r');
+  await waitFor(() => h.render().join().includes('Enter / Esc close'));
+  h.key('\r');
+  await work;
+  assert.equal(approved, false);
+});
+
 test('overlay hides around terminal authentication and cancels an unfinished operation', async () => {
   const h = host(), ctrl = new AbortController();
   let auth, cancelled = false;
-  const work = withGitWindow(h.ctx, '/init', ctrl.signal, () => ctrl.abort(), async ui => {
+  const work = withGitWindow(h.ctx, '/init', ctrl.signal, () => ctrl.abort(), zh, async ui => {
     auth = await ui.custom(() => ({ render: () => [], invalidate() {} }));
     try { await delay(5000, undefined, { signal: ctrl.signal }); }
     catch { cancelled = ctrl.signal.aborted; }
@@ -80,7 +100,7 @@ test('overlay hides around terminal authentication and cancels an unfinished ope
 test('closing a dismissed confirmation never approves it, RPC uses original UI', async () => {
   const h = host(), ctrl = new AbortController();
   let approved;
-  const work = withGitWindow(h.ctx, '/push', ctrl.signal, () => ctrl.abort(), async ui => {
+  const work = withGitWindow(h.ctx, '/push', ctrl.signal, () => ctrl.abort(), zh, async ui => {
     approved = await ui.confirm('推送？', 'origin');
   });
   await waitFor(() => h.render().join().includes('推送？'));
@@ -90,5 +110,5 @@ test('closing a dismissed confirmation never approves it, RPC uses original UI',
   await work;
   assert.equal(approved, false);
   const ui = {};
-  await withGitWindow({ mode: 'rpc', ui }, '/init', ctrl.signal, () => ctrl.abort(), async scoped => assert.equal(scoped, ui));
+  await withGitWindow({ mode: 'rpc', ui }, '/init', ctrl.signal, () => ctrl.abort(), en, async scoped => assert.equal(scoped, ui));
 });

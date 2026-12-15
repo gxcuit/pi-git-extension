@@ -2,6 +2,8 @@ import type { ExtensionContext, ExtensionUIContext, Theme } from '@earendil-work
 import { CURSOR_MARKER, Editor, Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi,
   type Focusable, type KeybindingsManager, type OverlayHandle, type TUI } from '@earendil-works/pi-tui';
 
+import type { Messages } from './i18n.ts';
+
 export type GitUI = Pick<ExtensionUIContext, 'select' | 'confirm' | 'input' | 'editor' | 'notify' | 'custom'>;
 type DialogOptions = Parameters<GitUI['confirm']>[2];
 type Level = 'info' | 'warning' | 'error';
@@ -19,7 +21,7 @@ class GitWindow implements Focusable {
   focused = false;
   private complete = false;
   handle?: OverlayHandle;
-  private messages: { text: string; level: Level }[] = [];
+  private notices: { text: string; level: Level }[] = [];
   private prompt?: Prompt;
   private selected = 0;
   private page = 0;
@@ -31,9 +33,10 @@ class GitWindow implements Focusable {
   private readonly signal: AbortSignal;
   private readonly cancel: () => void;
   private readonly close: () => void;
+  private readonly messages: Messages;
 
   constructor(tui: TUI, theme: Theme, keys: KeybindingsManager, title: string, signal: AbortSignal,
-    cancel: () => void, close: () => void) {
+    cancel: () => void, close: () => void, messages: Messages) {
     this.tui = tui;
     this.theme = theme;
     this.keys = keys;
@@ -41,6 +44,7 @@ class GitWindow implements Focusable {
     this.signal = signal;
     this.cancel = cancel;
     this.close = close;
+    this.messages = messages;
   }
 
   get capturesViewportInput() { return true; }
@@ -51,7 +55,7 @@ class GitWindow implements Focusable {
   }
 
   notify(text: string, level: Level = 'info') {
-    this.messages = [...this.messages.slice(-19), { text: plain(text).slice(0, 2000), level }];
+    this.notices = [...this.notices.slice(-19), { text: plain(text).slice(0, 2000), level }];
     if (!this.prompt) this.page = 0;
     this.tui.requestRender();
   }
@@ -84,7 +88,7 @@ class GitWindow implements Focusable {
     return {
       notify: (text, level) => this.notify(text, level),
       select: (title, choices, opts) => this.ask({ title, choices }, opts),
-      confirm: async (title, body, opts) => await this.ask({ title, body, choices: ['取消', '确认'] }, opts) === '确认',
+      confirm: async (title, body, opts) => await this.ask({ title, body, choices: [this.messages.cancel, this.messages.confirm] }, opts) === this.messages.confirm,
       input: (title, placeholder, opts) => this.ask({ title, field: new Input({ placeholder: plain(placeholder ?? ''),
         placeholderStyle: text => this.theme.fg('dim', text) }) }, opts),
       editor: (title, prefill) => {
@@ -150,24 +154,24 @@ class GitWindow implements Focusable {
       controls = field.slice(Math.max(0, cursor - limit + 1), Math.max(0, cursor - limit + 1) + limit);
     }
     if (controls.length > height - 5) controls = [controls[this.selected] ?? controls[0]];
-    const transcript = this.messages.flatMap(({ text, level }) => wrap(text).map(line => theme.fg(level === 'info' ? 'text' : level, line)));
+    const transcript = this.notices.flatMap(({ text, level }) => wrap(text).map(line => theme.fg(level === 'info' ? 'text' : level, line)));
     const body = p ? [...wrap(p.title).map(line => theme.fg('accent', line)), ...(p.body ? wrap(p.body) : []), ...transcript.slice(-6)] : transcript;
     const room = Math.max(1, Math.min(18, height - controls.length - 4));
     const maxPage = Math.max(0, Math.ceil(body.length / room) - 1);
     this.page = Math.min(this.page, maxPage);
     const offset = this.page * room;
-    const instructions = p?.field instanceof Editor ? 'Enter 确定 · Shift+Enter/Ctrl+J 换行 · Esc 取消'
-      : p?.choices ? '↑↓ 选择 · Enter 确定 · Esc 取消' : p ? 'Enter 确定 · Esc 取消'
-        : this.complete ? 'Enter / Esc 关闭' : 'Esc 取消操作';
-    const footer = maxPage ? `PgUp/PgDn ${this.page + 1}/${maxPage + 1} · ${instructions}` : instructions;
+    const instructions = p?.field instanceof Editor ? this.messages.editorKeys
+      : p?.choices ? this.messages.choiceKeys : p ? this.messages.inputKeys
+        : this.complete ? this.messages.closeKeys : this.messages.cancelKeys;
+    const footer = maxPage ? this.messages.pagination(this.page + 1, maxPage + 1, instructions) : instructions;
     return [border('╭', '╮'), row(theme.fg('accent', `Git · ${this.title}`)),
-      ...(body.length ? body.slice(offset, offset + room) : [theme.fg('dim', this.complete ? '操作结束。' : '正在处理…')]).map(row),
+      ...(body.length ? body.slice(offset, offset + room) : [theme.fg('dim', this.complete ? this.messages.operationDone : this.messages.working)]).map(row),
       ...controls.map(row), row(theme.fg('dim', footer)), border('╰', '╯')];
   }
 }
 
 export async function withGitWindow(ctx: ExtensionContext, title: string | undefined, signal: AbortSignal,
-  cancel: () => void, run: (ui: GitUI) => Promise<void>) {
+  cancel: () => void, messages: Messages, run: (ui: GitUI) => Promise<void>) {
   if (!title || ctx.mode !== 'tui' || typeof ctx.ui.custom !== 'function') return run(ctx.ui);
   let view: GitWindow | undefined;
   let close: (() => void) | undefined;
@@ -177,7 +181,7 @@ export async function withGitWindow(ctx: ExtensionContext, title: string | undef
   try {
     await ctx.ui.custom<void>((tui, theme, keys, done) => {
       close = () => done();
-      view = new GitWindow(tui, theme, keys, title, signal, cancel, close);
+      view = new GitWindow(tui, theme, keys, title, signal, cancel, close, messages);
       if (signal.aborted) close();
       return view;
     }, { overlay: true, overlayOptions: { anchor: 'top-center', width: '90%', maxHeight: '100%', margin: { top: 1 } },
@@ -187,7 +191,7 @@ export async function withGitWindow(ctx: ExtensionContext, title: string | undef
         task = Promise.resolve().then(async () => {
           if (!signal.aborted) await run(panel.asUI(ctx.ui));
         }).catch(() => {
-          if (!signal.aborted) panel.notify('操作未完成，请检查 Git 状态。', 'error');
+          if (!signal.aborted) panel.notify(messages.windowOperationFailed, 'error');
         }).finally(() => panel.finish());
       } });
   } finally {

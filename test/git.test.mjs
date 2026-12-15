@@ -4,9 +4,9 @@ import { execFile, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import extension from '../index.ts';
+import { loadExtension } from './load-extension.mjs';
 
-function setup(t) {
+function setup(t, locale) {
   const cwd = mkdtempSync(join(tmpdir(), 'pi-git-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -15,9 +15,12 @@ function setup(t) {
   git('config', 'user.name', 'test');
   git('config', 'user.email', 'test@example.org');
   git('config', 'commit.gpgsign', 'false');
-  const commands = {}, events = {}, notices = [], calls = [];
+  const commands = {}, descriptions = {}, events = {}, notices = [], calls = [];
   const pi = {
-    registerCommand(name, def) { commands[name] = args => def.handler(args ?? '', ctx); },
+    registerCommand(name, def) {
+      descriptions[name] = def.description;
+      commands[name] = args => def.handler(args ?? '', ctx);
+    },
     on(name, cb) { events[name] = data => cb(data ?? {}, ctx); },
     exec(cmd, args, options) {
       calls.push([cmd, ...args]);
@@ -32,8 +35,8 @@ function setup(t) {
     ].map(message => ({ type: 'message', message })) },
     modelRegistry: {},
   };
-  extension(pi);
-  return { git, write, commands, events, ctx, notices, calls, pi };
+  loadExtension(pi, locale);
+  return { git, write, commands, descriptions, events, ctx, notices, calls, pi };
 }
 
 test('settled: new isolated request, filtered context, no repeat for unchanged files', async t => {
@@ -158,6 +161,47 @@ test('unknown subprocess errors never echo hook output or commit arguments', asy
   await commands.commit('private commit text');
   assert.match(notices.at(-1)[0], /git commit 失败 \(1\).*提交钩子/);
   assert.doesNotMatch(notices.at(-1)[0], /arbitrary-sensitive-value|private commit text/);
+});
+
+test('English RPC localizes commands, commit prompts, and diagnostics without changing Git data', async t => {
+  const { git, write, commands, descriptions, ctx, notices, pi } = setup(t, 'en');
+  ctx.mode = 'rpc';
+  ctx.ui.custom = () => assert.fail('RPC must not open an overlay');
+  assert.deepEqual(Object.keys(descriptions).sort(), ['commit', 'git-auto', 'init', 'pr', 'push']);
+  assert.match(descriptions.commit, /confirm a commit/);
+  await commands['git-auto']();
+  assert.deepEqual(notices.at(-1), ['Commit reminders disabled', 'info']);
+  write('a'); git('add', 'a');
+  ctx.model = {};
+  const requests = [];
+  ctx.modelRegistry.complete = async (_, request) => {
+    requests.push(request);
+    return { stopReason: 'stop', content: [{ type: 'text', text: requests.length === 1
+      ? 'fix: 保留原文'
+      : '{"cause":"A hook may have rejected the commit.","nextStep":"Check the commit hook.","needsContext":false}' }] };
+  };
+  ctx.ui.select = async (title, choices) => {
+    assert.match(title, /feature · Commit staged changes only/);
+    assert.deepEqual(choices, ['Cancel', 'Generate commit message', 'Write manually']);
+    return choices[1];
+  };
+  ctx.ui.confirm = async (title, body) => {
+    assert.equal(title, 'Commit to feature?');
+    assert.match(body, /fix: 保留原文/);
+    return true;
+  };
+  const exec = pi.exec;
+  pi.exec = (cmd, args, opts) => args[0] === 'commit'
+    ? { code: 1, stderr: 'private hook output' }
+    : exec(cmd, args, opts);
+  await commands.commit();
+  assert.equal(requests.length, 2);
+  assert.match(requests[0].messages[0].content[0].text, /language of the last user request/);
+  assert.match(requests[1].systemPrompt, /with text in English/);
+  assert.match(requests[1].messages[0].content[0].text, /git commit failed \(1\)/);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /private hook output|保留原文/);
+  assert.match(notices.at(-1)[0], /AI diagnosis: .*\nNext step: /);
+  assert.equal(git('status', '--porcelain'), 'A  a');
 });
 
 function diagnosticAnswer(needsContext = false) {
