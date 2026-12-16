@@ -1,25 +1,21 @@
 # pi-git-extension
 
+[![npm](https://img.shields.io/npm/v/pi-git-extension?style=flat-square)](https://www.npmjs.com/package/pi-git-extension)
+[![Pi](https://img.shields.io/badge/Pi-1.10.0-555?style=flat-square)](https://pi.dev/)
+
 English · [简体中文](README.zh-CN.md)
 
-Commit changes, push a branch, and open a GitHub pull request from [Pi](https://pi.dev/). Review each step in a floating window. The extension adds no tools for the model and keeps Git prompts and results out of the main conversation.
+Run `/commit`, `/push`, and `/pr` without leaving Pi. Review the files and commit message in a floating window, then decide what to publish. Git prompts and results stay out of your chat.
 
 ## Quick start
 
-You need Git and Pi. The extension targets Pi 1.10.0. For pull requests, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login`.
+With [Pi](https://pi.dev/) and Git installed, run this in your terminal:
 
 ```sh
 pi install npm:pi-git-extension
 ```
 
-Restart Pi in your repository. If you're on a feature branch with changes and your GitHub remote is named `origin`, try these commands one at a time:
-
-1. `/commit` — review the files, write a message or edit an AI draft, then confirm.
-2. `/push` — check the branch and commit before pushing to `origin`.
-3. `/pr main` — edit the title and description, then confirm the pull request against `main`.
-
-> [!TIP]
-> To try the extension for one run without saving it to your settings, start Pi with `pi -e npm:pi-git-extension`.
+Restart Pi in a repository with uncommitted changes. To try the extension for one session instead, run `pi -e npm:pi-git-extension`.
 
 <details>
 <summary>Project-only, GitHub, and local installs</summary>
@@ -41,36 +37,51 @@ pi install /path/to/pi-git-extension
 ```
 
 Use `pi list` to check installed packages. To test a checkout just once, run `pi -e /path/to/pi-git-extension` from your project.
+</details>
+
+### From a change to a pull request
+
+Suppose you're on `fix/empty-input` and want to open a PR against `main`. Enter these commands **one at a time in Pi**:
+
+| Command | What to review |
+| --- | --- |
+| `/commit fix: handle empty input` | Check the branch, files, and message. Use `/commit` alone to write a message or edit an AI draft. |
+| `/push` | Confirm the push to `origin/fix/empty-input`. This sets the upstream and never force-pushes. |
+| `/pr main` | Edit the title and description, then confirm. The title defaults to the latest commit subject. Omit `main` to enter a target branch interactively. |
+
+For `/pr`, install [GitHub CLI](https://cli.github.com/) and run `gh auth login`. The fetch and push URLs for `origin` must match and use GitHub.com over HTTPS or SSH. The remote branch must match your local branch name and commit. `/pr` never pushes or merges for you.
+
+> [!TIP]
+> Use ↑/↓ to select and `Enter` to submit. Press `Esc` to cancel or close the result, `Page Up` / `Page Down` to scroll, and `Shift+Enter` or `Ctrl+J` for a new line.
+
+## Choose what to commit
+
+On a named branch, `/commit` uses whatever is already staged. For example, to commit the fix but leave unrelated edits for later, run `git add -p` in a terminal, then return to Pi and run `/commit`.
+
+If nothing is staged, Pi shows the file list and asks before running `git add -A` across the repository. This includes untracked files that Git doesn't ignore. If the list exceeds 40 lines or 3,000 characters, stage changes manually.
+
+> [!IMPORTANT]
+> Staging and committing are separate steps. Cancelling the commit leaves the files staged.
+
+### Turn reminders on or off
+
+Run `/git-auto` to toggle reminders. They start enabled each time the extension loads. After an agent run, Pi may offer to commit changes, but **it never commits automatically**.
+
+<details>
+<summary>How reminders work and which modes support them</summary>
+
+Interactive Pi compares Git status, staged changes, and file metadata before and after the run. Edits from other programs count too. Aborted runs, clean worktrees, and unchanged snapshots skip the prompt. With more than 500 changed files, use `/commit` manually.
+
+RPC uses the host's dialogs for manual commands only. Print and JSON modes do not run Git operations.
 
 </details>
 
-## Commands
+## Connect a remote
 
-| Command | What it does |
-| --- | --- |
-| `/init [URL]` | Initialize a repository if needed, then check or replace `origin`. Omit the URL to choose interactively. |
-| `/commit [message]` | Review staged files and confirm a commit. Supply a message, e.g. `/commit fix: handle empty input`, to skip drafting and editing. |
-| `/git-auto` | Toggle commit reminders. Enabled by default each time the extension loads. |
-| `/push` | Push the current branch to the same name on `origin` and set its upstream. Never force-pushes. |
-| `/pr [base]` | Create a GitHub pull request with `gh pr create`. Omit the base branch to enter it when prompted. |
+Run `/init` at the project root to check an existing `origin` or enter a new URL. If needed, Pi initializes the local repository. Create the remote repository first.
 
-In the Git window, use ↑/↓ to select, `Enter` to submit, and `Esc` to cancel or close a result. Use `Page Up` / `Page Down` to read long previews and `Shift+Enter` or `Ctrl+J` for a new line.
-
-RPC uses the host's dialogs and supports manual commands only. Print and JSON modes do not run Git operations.
-
-## What gets committed?
-
-- **Something is staged:** Only staged changes go into the commit, including anything you staged before starting Pi. To commit selected hunks, run `git add -p` in a terminal first.
-- **Nothing is staged:** The extension lists changes and asks before running `git add -A` across the entire repository. This includes untracked files unless Git ignores them. If the list exceeds 40 lines or 3,000 characters, stage files manually.
-
-> [!IMPORTANT]
-> Staging and committing are separate confirmations. Cancelling the commit leaves files staged. Check the branch and file list before confirming.
-
-In interactive Pi, the extension compares Git status, staged changes, and file metadata before and after each agent run. If it detects changes, it offers to start the same commit flow. **Reminders never commit automatically.** Edits from other programs can trigger them too. Aborted runs, clean worktrees, and unchanged snapshots skip the prompt. With more than 500 changed files, use `/commit` manually.
-
-## Set up a remote
-
-Run `/init` at the project root. The remote repository must already exist. For example:
+<details>
+<summary>URL examples, access checks, and HTTPS or SSH authentication</summary>
 
 ```text
 /init https://github.com/org/repo.git
@@ -85,15 +96,11 @@ New repositories start on `main`. Existing repositories keep their branch. Befor
 
 A failed or cancelled check leaves `origin` unchanged but keeps any completed `git init`. Configure multiple URLs, separate push URLs, or URL rewrites in a terminal.
 
-## Push and open a pull request
+</details>
 
-Use a named branch for commits and pushes. For `/pr`, the fetch and push URLs for `origin` must match and point to GitHub.com over HTTPS or SSH. Run `/push` first: the remote branch must have the same name and point to the same commit as your local branch.
+## What goes to the model?
 
-The PR title defaults to the latest commit subject. You can edit both the title and description. `/pr` does not generate a title with AI, push changes, or merge the PR.
-
-## Model requests and privacy
-
-The extension uses the current Pi model in separate requests without tools. Your provider may charge for each request.
+The extension registers no model tools. It makes separate requests to Pi's current model, which your provider may bill individually.
 
 | When | What the extension sends |
 | --- | --- |
@@ -103,7 +110,7 @@ The extension uses the current Pi model in separate requests without tools. Your
 > [!WARNING]
 > A handwritten message skips drafting, but errors can still trigger automatic diagnosis when a model is available. Redaction can miss secrets. Never paste credentials into Pi, URLs, or command arguments. Keep raw logs and repository URLs out of diagnostic replies.
 
-## Language
+## Language and troubleshooting
 
 Set `PI_GIT_LOCALE` when starting Pi to choose the language for dialogs and diagnostics:
 
@@ -114,11 +121,14 @@ PI_GIT_LOCALE=zh-CN pi
 
 If the override is missing or unsupported, the extension checks the first nonblank value of `LC_ALL`, `LC_MESSAGES`, and `LANG`. All Chinese locales, including `zh_CN.UTF-8`, use Simplified Chinese. English is the fallback. Commit drafts follow the latest user request's language when possible, otherwise the extension language.
 
-## Troubleshooting
+<details>
+<summary>Troubleshooting</summary>
 
 - **Missing Git identity:** Confirm your name and email to save them in this repository only, then retry `/commit`. Staged changes remain intact. The extension does not send these fields to the diagnostic model.
 - **Model unavailable:** Write the message yourself or follow the local error hint. Diagnosis times out after 20 seconds per request and cannot run commands or retry operations.
 - **Interrupted or timed-out operation:** Check `git status`, the remote branch, or the GitHub PR list before retrying.
+
+</details>
 
 ## Development
 
