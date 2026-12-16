@@ -1,6 +1,6 @@
 {
   "name": "pi-git-extension",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Git commands and dialogs for Pi: initialize repositories, draft commit messages, push branches, and open GitHub pull requests.",
   "type": "module",
   "license": "MIT",
