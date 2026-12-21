@@ -143,6 +143,12 @@ pi -e ./index.ts
 
 测试使用临时仓库和本地裸仓库作为远端，模拟模型和 GitHub 交互，不会向外部仓库发布内容。
 
+### 发布到 npm
+
+每次推送到 `main` 都会触发 [publish.yml](.github/workflows/publish.yml)，包括只修改文档的推送。检查通过后，GitHub Actions 会将 npm 上 `latest` 的补丁版本号加一（例如从 `0.1.1` 升至 `0.1.2`）并发布。版本号只在运行工作流的临时目录中修改，不会写回仓库。如果最新版本已包含该提交，重新运行工作流时会跳过发布。
+
+首次配置时，在 npm 的 `pi-git-extension` 包页面打开 **Settings → Trusted publishing**，添加 **GitHub Actions**。所有者填 `gxcuit`，仓库名填 `pi-git-extension`，工作流文件名填 `publish.yml`。环境名留空，允许 `npm publish`，无需配置 npm 令牌。
+
 ## 致谢
 
 感谢 [LINUX DO](https://linux.do/) 社区的朋友们分享技术心得与实践经验。

@@ -143,6 +143,12 @@ pi -e ./index.ts
 
 Tests use temporary repositories and local bare remotes. They mock model and GitHub interactions and do not publish to external repositories.
 
+### Publishing to npm
+
+Each push to `main`, including documentation changes, triggers [publish.yml](.github/workflows/publish.yml). Once the checks pass, GitHub Actions increments the patch version of npm's `latest` release (for example, `0.1.1` → `0.1.2`) and publishes it. The version changes only in the runner's checkout. Rerunning a commit already included in the latest release skips publication.
+
+To enable publishing, open **Settings → Trusted publishing** for `pi-git-extension` on npm and add **GitHub Actions**. Set the owner to `gxcuit`, repository to `pi-git-extension`, and workflow filename to `publish.yml`. Leave the environment blank and allow `npm publish`. No npm token is required.
+
 ## Acknowledgements
 
 Thanks to everyone in the [LINUX DO](https://linux.do/) community for sharing their knowledge and experience.

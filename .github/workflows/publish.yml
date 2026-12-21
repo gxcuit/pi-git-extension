@@ -1,0 +1,68 @@
+name: Publish to npm
+
+on:
+  push:
+    branches: [main]
+
+# Serialize the entire workflow so pushes don't race for the same version.
+concurrency:
+  group: npm-publish
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm pack --dry-run
+
+  publish:
+    needs: verify
+    if: github.repository == 'gxcuit/pi-git-extension'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+      - name: Publish the next patch version
+        shell: bash
+        run: |
+          latest=$(npm view pi-git-extension@latest version gitHead --json)
+          published=$(jq -er '.gitHead | select(test("^[0-9a-f]{40}$"))' <<< "$latest")
+          version=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$latest")
+
+          # A rerun must not publish an older snapshot over a newer release.
+          if git merge-base --is-ancestor HEAD "$published"; then
+            echo "This commit is already included in $version. Skipping publication."
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$published" HEAD; then
+            echo "::error::The latest npm release ($version, $published) is not in this branch's history."
+            exit 1
+          fi
+
+          npm version "$version" --allow-same-version --no-git-tag-version --ignore-scripts
+          npm version patch --no-git-tag-version --ignore-scripts
+          npm publish --ignore-scripts
