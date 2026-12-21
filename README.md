@@ -65,7 +65,7 @@ If nothing is staged, Pi shows the file count and a preview of up to 40 lines or
 
 ### Automatically commit after agent runs
 
-Run `/git-auto` to enable automatic commits in interactive Pi. The setting starts off each time the extension loads; run the command again to turn it off. After a run with new changes, Pi drafts a commit message, stages the affected files, and commits locally without confirmation. If the model can't draft a message, Pi uses a generic one. You see only the result: the commit hash and subject, or an error. Nothing is pushed.
+Automatic commits are **off by default** each time the extension loads. Run `/git-auto` in interactive Pi to turn them on or off. After a run with new changes, Pi uses the current AI model to write the commit message, stages the affected files, and commits locally without confirmation. If the model can't draft a message, Pi uses a generic one. You see only the result: the commit hash and subject, or an error. Nothing is pushed.
 
 The extension compares Git status and file metadata before and after the run. New untracked files that Git doesn't ignore are included, and edits from other programs during the run can also be included. Existing unstaged edits in other files are left alone. If the run starts with staged changes or changes an already dirty file, review and commit manually with `/commit`. Aborted runs and runs with no changes don't trigger a commit. Git hooks and signing still apply; if Git rejects a commit after staging, the files may remain staged.
 
@@ -99,7 +99,7 @@ The extension registers no model tools. It makes separate requests to Pi's curre
 
 | When | What the extension sends |
 | --- | --- |
-| You choose an AI commit draft | The latest user request (first 1,200 characters), the end of the latest assistant reply (last six lines, up to 1,000 characters), and staged change types and paths (first 1,600 characters). No diff body, tool results, or thinking blocks. |
+| You choose an AI draft in `/commit` or Pi prepares an automatic commit | The latest user request (first 1,200 characters), the end of the latest assistant reply (last six lines, up to 1,000 characters), and change types and paths for the proposed commit (first 1,600 characters). No diff body, tool results, or thinking blocks. |
 | A Git or GitHub CLI command fails unexpectedly | The command name, exit status, a local hint and, if available, the name of one permitted recovery action. No raw output, arguments, commit contents, or chat history. You may be asked once for optional details. |
 
 > [!WARNING]

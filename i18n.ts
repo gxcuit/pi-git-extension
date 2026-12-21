@@ -14,9 +14,9 @@ export function resolveLocale(env: NodeJS.ProcessEnv = process.env): Locale {
 
 const en = {
   agentBusy: "Wait for the agent to finish.",
-  autoDescription: "Toggle automatic local commits after agent runs",
+  autoDescription: "Toggle automatic local commits after agent runs (off by default)",
   autoDisabled: "Automatic commits disabled.",
-  autoEnabled: "Automatic commits enabled for this session. Newly changed files will be committed locally without confirmation.",
+  autoEnabled: "Automatic commits enabled for this session. AI will write the commit message and Pi will commit new changes locally without confirmation.",
   autoExistingChanges: "The index already contained changes or a previously modified file changed again. Review and run /commit manually.",
   autoFailed: (reason: string) => `Auto-commit did not finish: ${reason}`,
   autoFallbackSubject: "chore: update project files",
@@ -157,9 +157,9 @@ export type Messages = typeof en;
 
 const zhCN: Messages = {
   agentBusy: "请等待 Agent 完成。",
-  autoDescription: "切换 Agent 运行结束后的本地自动提交",
+  autoDescription: "切换 Agent 运行结束后的本地自动提交（默认关闭）",
   autoDisabled: "自动提交已关闭。",
-  autoEnabled: "本次会话已开启自动提交。新改动将直接提交到本地，无需确认。",
+  autoEnabled: "本次会话已开启自动提交。AI 会生成提交信息，Pi 会将新改动直接提交到本地，无需确认。",
   autoExistingChanges: "运行前已有暂存改动，或原本已修改的文件再次发生变化。请检查后手动运行 /commit。",
   autoFailed: (reason: string) => `自动提交未完成：${reason}`,
   autoFallbackSubject: "chore: 更新项目文件",

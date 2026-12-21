@@ -48,6 +48,29 @@ function forbidAutoPrompts(ctx) {
 }
 
 for (const [locale, result] of [['en', 'Auto-committed'], ['zh-CN', '已自动提交']]) {
+  test(`auto-commit (${locale}) does no Git or model work by default or after disabling`, async t => {
+    const { write, ctx, commands, descriptions, events, calls, notices } = setup(t, locale);
+    const prompts = forbidAutoPrompts(ctx);
+    let drafts = 0;
+    ctx.model = {};
+    ctx.modelRegistry.complete = async () => { drafts++; };
+    assert.match(descriptions['git-auto'], locale === 'en' ? /off by default/ : /默认关闭/);
+    await events.before_agent_start();
+    write('before');
+    await events.agent_settled();
+    assert.deepEqual(notices, []);
+
+    await commands['git-auto']();
+    assert.match(notices.at(-1)[0], locale === 'en' ? /AI.*without confirmation/ : /AI.*无需确认/);
+    await commands['git-auto']();
+    await events.before_agent_start();
+    write('after');
+    await events.agent_settled();
+    assert.deepEqual(calls, []);
+    assert.equal(drafts, 0);
+    assert.deepEqual(prompts, []);
+  });
+
   test(`settled (${locale}): commits without prompts and sends one isolated draft request`, async t => {
     const { git, write, ctx, commands, events, notices } = setup(t, locale);
     const prompts = forbidAutoPrompts(ctx);
