@@ -58,23 +58,18 @@ For `/pr`, install [GitHub CLI](https://cli.github.com/) and run `gh auth login`
 
 On a named branch, `/commit` uses whatever is already staged. For example, to commit the fix but leave unrelated edits for later, run `git add -p` in a terminal, then return to Pi and run `/commit`.
 
-If nothing is staged, Pi shows the file list and asks before running `git add -A` across the repository. This includes untracked files that Git doesn't ignore. If the list exceeds 40 lines or 3,000 characters, stage changes manually.
+If nothing is staged, Pi shows the file count and a preview of up to 40 lines or 3,000 characters. Confirming runs `git add -A` across the **whole repository**, including untracked files that Git doesn't ignore. If the preview is incomplete, cancel and run `git status -uall` to check the full list.
 
 > [!IMPORTANT]
 > Staging and committing are separate steps. Cancelling the commit leaves the files staged.
 
-### Turn reminders on or off
+### Automatically commit after agent runs
 
-Run `/git-auto` to toggle reminders. They start enabled each time the extension loads. After an agent run, Pi may offer to commit changes, but **it never commits automatically**.
+Run `/git-auto` to enable automatic commits in interactive Pi. The setting starts off each time the extension loads; run the command again to turn it off. After a run with new changes, Pi drafts a commit message, stages the affected files, and commits locally without confirmation. If the model can't draft a message, Pi uses a generic one. You see only the result: the commit hash and subject, or an error. Nothing is pushed.
 
-<details>
-<summary>How reminders work and which modes support them</summary>
-
-Interactive Pi compares Git status, staged changes, and file metadata before and after the run. Edits from other programs count too. Aborted runs, clean worktrees, and unchanged snapshots skip the prompt. With more than 500 changed files, use `/commit` manually.
+The extension compares Git status and file metadata before and after the run. New untracked files that Git doesn't ignore are included, and edits from other programs during the run can also be included. Existing unstaged edits in other files are left alone. If the run starts with staged changes or changes an already dirty file, review and commit manually with `/commit`. Aborted runs and runs with no changes don't trigger a commit. Git hooks and signing still apply; if Git rejects a commit after staging, the files may remain staged.
 
 RPC uses the host's dialogs for manual commands only. Print and JSON modes do not run Git operations.
-
-</details>
 
 ## Connect a remote
 
@@ -105,7 +100,7 @@ The extension registers no model tools. It makes separate requests to Pi's curre
 | When | What the extension sends |
 | --- | --- |
 | You choose an AI commit draft | The latest user request (first 1,200 characters), the end of the latest assistant reply (last six lines, up to 1,000 characters), and staged change types and paths (first 1,600 characters). No diff body, tool results, or thinking blocks. |
-| A Git or GitHub CLI command fails unexpectedly | The command name, exit status, and a local hint. No raw output, arguments, commit contents, or chat history. You may be asked once for optional details. |
+| A Git or GitHub CLI command fails unexpectedly | The command name, exit status, a local hint and, if available, the name of one permitted recovery action. No raw output, arguments, commit contents, or chat history. You may be asked once for optional details. |
 
 > [!WARNING]
 > A handwritten message skips drafting, but errors can still trigger automatic diagnosis when a model is available. Redaction can miss secrets. Never paste credentials into Pi, URLs, or command arguments. Keep raw logs and repository URLs out of diagnostic replies.
@@ -124,8 +119,12 @@ If the override is missing or unsupported, the extension checks the first nonbla
 <details>
 <summary>Troubleshooting</summary>
 
-- **Missing Git identity:** Confirm your name and email to save them in this repository only, then retry `/commit`. Staged changes remain intact. The extension does not send these fields to the diagnostic model.
-- **Model unavailable:** Write the message yourself or follow the local error hint. Diagnosis times out after 20 seconds per request and cannot run commands or retry operations.
+When a Git command fails during a manual `/commit` or `/push`, Pi asks the model to diagnose it. The model can select a built-in action but cannot run commands. Pi checks the branch and HEAD again, plus the staged changes for a commit or the destination for a push, before retrying an approved operation **at most once**.
+
+- **Missing Git identity:** Enter your name and email and confirm before saving them in this repository only. The dialog tells you whether saving will retry the commit. Neither field goes to the diagnostic model.
+- **Missing origin:** Pi can open the `/init` checks. You supply and confirm the URL, then separately confirm the push.
+- **Temporary index lock or connection failure:** Pi can wait briefly and retry. It never deletes locks, bypasses hooks, rebases, or force-pushes. Conflicts, rejected pushes, and unknown errors get advice only.
+- **Model unavailable:** Follow the local hint. Each diagnosis request times out after 20 seconds. There is no automatic retry without a valid model decision.
 - **Interrupted or timed-out operation:** Check `git status`, the remote branch, or the GitHub PR list before retrying.
 
 </details>

@@ -53,7 +53,7 @@ async function terminalAuth(ctx: ExtensionContext, ui: GitUI, messages: Messages
 }
 
 export async function initialize(ctx: ExtensionContext, ui: GitUI, signal: AbortSignal, arg: string, messages: Messages,
-  diagnoseCheck: (error: GitCommandError) => Promise<void>) {
+  diagnoseCheck: (error: GitCommandError) => Promise<void>, missingOriginOnly = false) {
   const { cwd } = ctx;
   if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY'].some(k => process.env[k])) {
     throw new GitError(messages.customGitEnv);
@@ -94,6 +94,7 @@ export async function initialize(ctx: ExtensionContext, ui: GitUI, signal: Abort
     return urls;
   };
   const old = root ? await origin() : '';
+  if (missingOriginOnly && (!root || old)) throw new GitError(messages.repoChanged);
   let url = arg;
   if (!url && old) {
     const choice = await ui.select(messages.existingOrigin, [messages.cancel, messages.checkOrigin, messages.replaceOrigin], { signal });
@@ -184,4 +185,5 @@ export async function initialize(ctx: ExtensionContext, ui: GitUI, signal: Abort
   if (url !== old) await git(['remote', old ? 'set-url' : 'add', 'origin', url]);
   if (ssh) await git(['config', '--local', 'core.sshCommand', ssh]);
   ui.notify(messages.originConfigured, 'info');
+  return url;
 }

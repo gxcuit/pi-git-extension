@@ -2,22 +2,26 @@ import type { Messages } from './i18n.ts';
 
 export class GitError extends Error {}
 
+export type Recovery = 'configureIdentity' | 'configureOrigin' | 'retry';
+
 export class GitCommandError extends GitError {
   readonly code: number | string;
   readonly notRepository: boolean;
-  readonly identityRequired: boolean;
-  constructor(message: string, code: number | string, notRepository = false, identityRequired = false) {
+  readonly recovery?: Recovery;
+  constructor(message: string, code: number | string, notRepository = false, recovery?: Recovery) {
     super(message);
     this.code = code;
     this.notRepository = notRepository;
-    this.identityRequired = identityRequired;
+    this.recovery = recovery;
   }
 }
 
 export function gitOperation(args: string[]) {
   let i = 0;
   // Skip the global options used by this extension, not command arguments.
-  while (args[i] === '-c' || args[i] === '--no-optional-locks') i += args[i] === '-c' ? 2 : 1;
+  while (['-c', '-C', '--no-optional-locks', '--literal-pathspecs'].includes(args[i])) {
+    i += args[i] === '-c' || args[i] === '-C' ? 2 : 1;
+  }
   return args[i];
 }
 
@@ -56,11 +60,28 @@ function gitHint(messages: Messages, cmd: string, operation: string, output: str
   return undefined;
 }
 
-export function commandFailure(messages: Messages, cmd: string, operation: string, code: number | string, output = '') {
+// Narrower than the hints: never retry ambiguous transport failures, hook
+// rejections or remote lock errors. The model cannot expand this list.
+function recoveryFor(operation: string, code: number | string, stderr: string): Recovery | undefined {
+  if (operation === 'remote' && code === 2 && /^error: No such remote ['‘]origin['’]\s*$/i.test(stderr)) return 'configureOrigin';
+  if (code !== 128) return;
+  if (operation === 'commit' && missingIdentity.test(stderr)) return 'configureIdentity';
+  if (operation === 'commit' || operation === 'add') {
+    if (/^fatal: Unable to create ['‘][^\n]*[\\/]index\.lock['’]: File exists\./i.test(stderr)) return 'retry';
+  }
+  if (operation === 'push') {
+    const https = /^fatal: unable to access '[^\n]+': (?:Could not resolve host|Failed to connect)/i;
+    const ssh = /^ssh: (?:Could not resolve hostname|connect to host [^\n]+: Connection (?:timed out|refused))/i;
+    if (https.test(stderr) || ssh.test(stderr)) return 'retry';
+  }
+}
+
+export function commandFailure(messages: Messages, cmd: string, operation: string, code: number | string, stderr = '', stdout = '') {
+  const output = `${stderr}\n${stdout}`;
   const hint = gitHint(messages, cmd, operation, output) ?? (operation === 'commit'
     ? messages.genericCommitHint
     : messages.genericCommandHint);
   const notRepository = cmd === 'git' && code === 128 && /^fatal: not a git repository\b/im.test(output);
   return new GitCommandError(messages.commandFailed(cmd, operation, code, hint), code, notRepository,
-    cmd === 'git' && operation === 'commit' && missingIdentity.test(output));
+    cmd === 'git' ? recoveryFor(operation, code, stderr) : undefined);
 }

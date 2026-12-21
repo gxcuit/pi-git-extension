@@ -39,28 +39,123 @@ function setup(t, locale) {
   return { git, write, commands, descriptions, events, ctx, notices, calls, pi };
 }
 
-test('settled: new isolated request, filtered context, no repeat for unchanged files', async t => {
-  const { git, write, ctx, events } = setup(t);
-  let request;
+function forbidAutoPrompts(ctx) {
+  const calls = [];
+  for (const name of ['confirm', 'select', 'input', 'editor', 'custom']) {
+    ctx.ui[name] = async () => { calls.push(name); assert.fail(`Unexpected automatic ${name}`); };
+  }
+  return calls;
+}
+
+for (const [locale, result] of [['en', 'Auto-committed'], ['zh-CN', '已自动提交']]) {
+  test(`settled (${locale}): commits without prompts and sends one isolated draft request`, async t => {
+    const { git, write, ctx, commands, events, notices } = setup(t, locale);
+    const prompts = forbidAutoPrompts(ctx);
+    await commands['git-auto']();
+    notices.length = 0;
+    let request;
+    ctx.model = {};
+    ctx.modelRegistry.complete = async (_, input, options) => {
+      assert.equal(request, undefined);
+      request = { input, options };
+      return { stopReason: 'stop', content: [{ type: 'text', text: 'feat: add file' }] };
+    };
+    write('unrelated');
+    await events.before_agent_start();
+    write('a', 'new file contents');
+    git('add', 'a'); // Staging by the agent must not exclude other files from the run.
+    write(':(glob)*');
+    await events.agent_settled();
+    assert.equal(request.input.messages.length, 1);
+    assert.ok(request.options.sessionId);
+    const payload = JSON.stringify(request.input);
+    assert.match(payload, /add file/);
+    assert.doesNotMatch(payload, /old line|hidden|private-value|unrelated history|new file contents/);
+    assert.equal(git('log', '-1', '--format=%s'), 'feat: add file');
+    assert.equal(git('ls-tree', '--name-only', 'HEAD'), ':(glob)*\na');
+    await events.agent_settled();
+    await events.before_agent_start();
+    await events.agent_settled();
+    assert.equal(git('status', '--porcelain'), '?? unrelated');
+    assert.deepEqual(prompts, []);
+    assert.deepEqual(notices, [[`${result} ${git('rev-parse', '--short', 'HEAD')} · feat: add file`, 'info']]);
+  });
+}
+
+test('auto-commit uses a localized fallback when the model fails, on repeated runs', async t => {
+  const { git, write, ctx, commands, events, notices } = setup(t, 'zh-CN');
+  const prompts = forbidAutoPrompts(ctx);
+  await commands['git-auto']();
+  notices.length = 0;
   ctx.model = {};
-  ctx.modelRegistry.complete = async (_, input, options) => {
-    request = { input, options };
-    return { stopReason: 'stop', content: [{ type: 'text', text: 'feat: add file' }] };
+  ctx.modelRegistry.complete = async () => { throw new Error('private provider details'); };
+  for (const text of ['new', 'changed']) {
+    await events.before_agent_start();
+    write('a', text);
+    await events.agent_settled();
+    assert.equal(git('show', 'HEAD:a'), text);
+  }
+  assert.equal(git('rev-list', '--count', 'HEAD'), '2');
+  assert.equal(git('log', '-1', '--format=%s'), 'chore: 更新项目文件');
+  assert.deepEqual(prompts, []);
+  assert.equal(notices.length, 2);
+  assert.ok(notices.every(([text, level]) => text.startsWith('已自动提交 ') && level === 'info'));
+});
+
+test('auto-commit skips previously staged changes and edits to already dirty files', async t => {
+  const { git, write, commands, events, notices, ctx } = setup(t, 'en');
+  const prompts = forbidAutoPrompts(ctx);
+  await commands['git-auto']();
+  write('old'); git('add', 'old');
+  await events.before_agent_start(); write('new'); await events.agent_settled();
+  assert.equal(git('status', '--porcelain'), 'A  old\n?? new');
+  git('rm', '--cached', '--', 'old');
+  await events.before_agent_start(); write('old', 'edited'); await events.agent_settled();
+  assert.equal(git('status', '--porcelain'), '?? new\n?? old');
+  assert.deepEqual(prompts, []);
+  assert.equal(notices.filter(([text]) => text.includes('Review and run /commit manually')).length, 2);
+});
+
+test('auto Git failure only reports the local error and never opens diagnostics or identity setup', async t => {
+  const { git, write, commands, events, notices, ctx, pi } = setup(t, 'en');
+  const prompts = forbidAutoPrompts(ctx);
+  await commands['git-auto']();
+  notices.length = 0;
+  ctx.model = {};
+  let drafts = 0;
+  ctx.modelRegistry.complete = async () => {
+    drafts++;
+    return { stopReason: 'stop', content: [{ type: 'text', text: 'fix: update' }] };
   };
-  write('a', 'before');
-  await events.before_agent_start();
-  write('a', 'new file contents');
-  await events.agent_settled();
-  assert.equal(request.input.messages.length, 1);
-  assert.ok(request.options.sessionId);
-  const payload = JSON.stringify(request.input);
-  assert.match(payload, /add file/);
-  assert.doesNotMatch(payload, /old line|hidden|private-value|unrelated history|new file contents/);
-  assert.equal(git('log', '-1', '--format=%s'), 'feat: add file');
-  write('b');
-  await events.before_agent_start();
-  await events.agent_settled();
-  assert.equal(git('status', '--porcelain'), '?? b');
+  const exec = pi.exec;
+  pi.exec = (cmd, args, opts) => args[0] === 'commit' ? { code: 128, stderr: 'Author identity unknown\nprivate detail' } : exec(cmd, args, opts);
+  await events.before_agent_start(); write('a'); await events.agent_settled();
+  assert.equal(drafts, 1);
+  assert.deepEqual(prompts, []);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0][0], /^Auto-commit did not finish: git commit failed \(128\).*user\.name/);
+  assert.doesNotMatch(notices[0][0], /private detail/);
+  assert.equal(git('status', '--porcelain'), 'A  a');
+});
+
+test('repository changes during drafting prevent auto-staging', async t => {
+  const { git, write, ctx, commands, events, notices } = setup(t, 'en');
+  await commands['git-auto']();
+  ctx.model = {};
+  ctx.modelRegistry.complete = async () => { write('other'); throw new Error('offline'); };
+  await events.before_agent_start(); write('a'); await events.agent_settled();
+  assert.match(notices.at(-1)[0], /repository state changed/);
+  assert.equal(git('status', '--porcelain'), '?? a\n?? other');
+});
+
+test('session shutdown cancels automatic drafting before staging', async t => {
+  const { git, write, ctx, commands, events, notices } = setup(t, 'en');
+  await commands['git-auto']();
+  ctx.model = {};
+  ctx.modelRegistry.complete = async (_, input, { signal }) => { events.session_shutdown(); signal.throwIfAborted(); };
+  await events.before_agent_start(); write('a'); await events.agent_settled();
+  assert.equal(notices.length, 1); // Only the toggle result.
+  assert.equal(git('status', '--porcelain'), '?? a');
 });
 
 test('manual message commits only index and supports local origin push', async t => {
@@ -77,12 +172,13 @@ test('manual message commits only index and supports local origin push', async t
 
 test('aborted, disabled, rejected and noninteractive paths never stage', async t => {
   const { git, write, commands, ctx, events } = setup(t);
-  await events.before_agent_start(); write('a'); await events.agent_settled({ aborted: true });
-  await commands['git-auto'](); await events.before_agent_start(); write('b'); await events.agent_settled();
+  await events.before_agent_start(); write('a'); await events.agent_settled(); // Off by default.
+  await commands['git-auto'](); await events.before_agent_start(); write('b'); await events.agent_settled({ aborted: true });
+  await events.before_agent_start(); write('c'); await commands['git-auto'](); await events.agent_settled();
   ctx.hasUI = false; await commands.commit('test'); ctx.hasUI = true;
   ctx.ui.confirm = async () => false;
   await commands.commit('test');
-  assert.equal(git('status', '--porcelain'), '?? a\n?? b');
+  assert.equal(git('status', '--porcelain'), '?? a\n?? b\n?? c');
 });
 
 test('shutdown cancels in-flight model generation without committing', async t => {
@@ -170,7 +266,7 @@ test('English RPC localizes commands, commit prompts, and diagnostics without ch
   assert.deepEqual(Object.keys(descriptions).sort(), ['commit', 'git-auto', 'init', 'pr', 'push']);
   assert.match(descriptions.commit, /confirm a commit/);
   await commands['git-auto']();
-  assert.deepEqual(notices.at(-1), ['Commit reminders disabled', 'info']);
+  assert.deepEqual(notices.at(-1), ['Automatic commits are only available in the interactive terminal.', 'warning']);
   write('a'); git('add', 'a');
   ctx.model = {};
   const requests = [];
@@ -204,11 +300,180 @@ test('English RPC localizes commands, commit prompts, and diagnostics without ch
   assert.equal(git('status', '--porcelain'), 'A  a');
 });
 
-function diagnosticAnswer(needsContext = false) {
+function diagnosticAnswer(needsContext = false, action) {
   return { stopReason: 'stop', content: [{ type: 'text', text: JSON.stringify({
-    cause: '可能是仓库策略拒绝。', nextStep: '检查失败是否只发生在这个仓库。', needsContext,
+    cause: '可能是仓库策略拒绝。', nextStep: '检查失败是否只发生在这个仓库。', needsContext, action,
   }) }] };
 }
+
+function chooseRecovery(ctx, action, onRequest) {
+  const requests = [];
+  ctx.model = {};
+  ctx.modelRegistry.complete = async (_, input) => {
+    requests.push(JSON.parse(input.messages[0].content[0].text));
+    onRequest?.();
+    return diagnosticAnswer(false, action);
+  };
+  return requests;
+}
+
+for (const locale of ['en', 'zh-CN']) {
+  test(`large manual commit (${locale}) previews count, supports cancel and stages all only on approval`, async t => {
+    const { git, write, ctx, commands } = setup(t, locale);
+    const count = locale === 'en' ? 41 : 20;
+    const files = Array.from({ length: count }, (_, i) => 'file-' + String(i).padStart(2, '0') + (count === 20 ? 'x'.repeat(155) : ''));
+    for (const file of files) write(file);
+    const prompts = [];
+    ctx.ui.confirm = async (title, body) => { prompts.push([title, body]); return false; };
+    await commands.commit('test');
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0][0], locale === 'en' ? /41 files/ : /20 个文件/);
+    assert.match(prompts[0][1], locale === 'en' ? /Partial preview/ : /只显示部分清单/);
+    assert.ok(prompts[0][1].includes(files[0]));
+    assert.ok(!prompts[0][1].includes(files.at(-1)));
+    assert.equal(git('diff', '--cached', '--name-only'), '');
+    ctx.ui.confirm = async () => true;
+    await commands.commit('test');
+    assert.deepEqual(git('ls-tree', '--name-only', 'HEAD').split('\n'), files);
+  });
+
+  test(`AI identity repair (${locale}) confirms local settings and retries the original commit once`, async t => {
+    const { git, write, ctx, commands, notices, pi } = setup(t, locale);
+    write('a'); git('add', 'a'); write('other');
+    const exec = pi.exec, commits = [], confirmations = [];
+    pi.exec = (cmd, args, opts) => {
+      if (args[0] === 'commit') {
+        commits.push(args);
+        if (commits.length === 1) return { code: 128, stderr: 'Author identity unknown' };
+      }
+      return exec(cmd, args, opts);
+    };
+    const requests = chooseRecovery(ctx, 'configureIdentity');
+    const answers = ['Private Name', 'private@example.invalid'];
+    ctx.ui.input = async () => answers.shift();
+    ctx.ui.confirm = async (_, body) => { confirmations.push(body); return true; };
+    await commands.commit('approved subject');
+    assert.deepEqual(requests.map(r => r.allowedAction), ['configureIdentity']);
+    assert.doesNotMatch(JSON.stringify(requests), /Private Name|private@example.invalid|approved subject/);
+    assert.match(confirmations.at(-1), locale === 'en' ? /retry the approved commit/ : /重试刚才确认的提交/);
+    assert.equal(commits.length, 2);
+    assert.deepEqual(commits[1], commits[0]);
+    assert.equal(git('log', '-1', '--format=%s:%ae'), 'approved subject:private@example.invalid');
+    assert.equal(git('status', '--porcelain'), '?? other');
+    assert.equal(notices.at(-1)[1], 'info');
+  });
+}
+
+test('changed paths outside the preview block stage-all', async t => {
+  const { git, write, ctx, commands, notices } = setup(t, 'en');
+  for (let i = 0; i < 50; i++) write('a' + i);
+  ctx.ui.confirm = async () => { write('zz'); return true; };
+  await commands.commit('test');
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+  assert.match(notices.at(-1)[0], /repository state changed/);
+});
+
+test('temporary Git index lock: retry only after the lock owner releases it', async t => {
+  const { ctx, git, write, commands, calls } = setup(t, 'en');
+  write('a'); write('.git/index.lock');
+  const requests = chooseRecovery(ctx, 'retry', () => rmSync(join(ctx.cwd, '.git/index.lock')));
+  await commands.commit('once');
+  assert.deepEqual(requests.map(r => r.allowedAction), ['retry']);
+  assert.equal(calls.filter(([, op]) => op === 'add').length, 2);
+  assert.equal(git('log', '-1', '--format=%s'), 'once');
+});
+
+test('AI cannot replay a commit with a changed index or after cancellation', async t => {
+  const { ctx, git, write, commands, notices, pi, events } = setup(t, 'en');
+  write('a'); git('add', 'a');
+  const exec = pi.exec;
+  let attempts = 0;
+  pi.exec = (cmd, args, opts) => {
+    if (args[0] !== 'commit') return exec(cmd, args, opts);
+    attempts++;
+    return { code: 128, stderr: "fatal: Unable to create '.git/index.lock': File exists." };
+  };
+  chooseRecovery(ctx, 'retry', () => { write('other'); git('add', 'other'); });
+  await commands.commit('test');
+  assert.match(notices.at(-1)[0], /repository state changed/);
+  chooseRecovery(ctx, 'retry', () => events.session_shutdown());
+  await commands.commit('test');
+  assert.equal(attempts, 2);
+  assert.equal(git('diff', '--cached', '--name-only'), 'a\nother');
+});
+
+test('push recovery uses the verified origin setup and a separate push confirmation', async t => {
+  const { git, write, commands, ctx, calls } = setup(t, 'zh-CN');
+  write('a'); git('add', 'a'); git('commit', '-qm', 'first');
+  git('init', '--bare', '-q', '.git/local.git');
+  write('.git/test-ssh', `case "$*" in
+    *git-upload-pack*) exec git-upload-pack .git/local.git ;;
+    *git-receive-pack*) exec git-receive-pack .git/local.git ;;
+    *) exit 1 ;;
+  esac`);
+  git('config', 'core.sshCommand', 'sh .git/test-ssh');
+  const url = 'git@host.invalid:private/project.git';
+  const requests = chooseRecovery(ctx, 'configureOrigin');
+  const prompts = [];
+  ctx.ui.input = async () => url;
+  ctx.ui.confirm = async (title, body) => { prompts.push([title, body]); return prompts.length === 1; };
+  await commands.push();
+  assert.deepEqual(requests.map(r => r.allowedAction), ['configureOrigin']);
+  assert.doesNotMatch(JSON.stringify(requests), /host.invalid|private\/project/);
+  assert.equal(git('remote', 'get-url', 'origin'), url);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1][0], /推送当前分支/);
+  assert.ok(!calls.some(([, op]) => op === 'push'));
+  assert.equal(git('--git-dir=.git/local.git', 'for-each-ref'), '');
+
+  git('remote', 'remove', 'origin');
+  ctx.ui.confirm = async () => true;
+  await commands.push();
+  assert.equal(git('--git-dir=.git/local.git', 'rev-parse', 'refs/heads/feature'), git('rev-parse', 'HEAD'));
+  assert.equal(calls.filter(([, op]) => op === 'push').length, 1);
+});
+
+test('AI retries the exact push once, never diagnoses the retry or sends raw errors', async t => {
+  const { git, write, commands, ctx, pi, notices } = setup(t, 'en');
+  write('a'); git('add', 'a'); git('commit', '-qm', 'first');
+  git('remote', 'add', 'origin', '.git/local.git');
+  const exec = pi.exec, pushes = [];
+  pi.exec = (cmd, args, opts) => {
+    if (args[0] !== 'push') return exec(cmd, args, opts);
+    pushes.push(args);
+    return { code: 128, stderr: "fatal: unable to access 'https://invalid/secret-repo': Could not resolve host: private-host" };
+  };
+  const requests = chooseRecovery(ctx, 'retry');
+  await commands.push();
+  assert.deepEqual(requests.map(r => r.allowedAction), ['retry']);
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(pushes[0], pushes[1]);
+  assert.equal(notices.at(-1)[1], 'error');
+  assert.doesNotMatch(JSON.stringify([notices, requests]), /secret-repo|private-host|local.git/);
+});
+
+test('wrong AI actions, rejected pushes, and changed destinations cannot trigger a retry', async t => {
+  const { git, write, commands, ctx, pi, notices } = setup(t, 'zh-CN');
+  write('a'); git('add', 'a'); git('commit', '-qm', 'first');
+  git('remote', 'add', 'origin', '.git/local.git');
+  const exec = pi.exec;
+  let attempts = 0;
+  pi.exec = (cmd, args, opts) => {
+    if (args[0] !== 'push') return exec(cmd, args, opts);
+    attempts++;
+    return attempts === 1 ? { code: 1, stderr: '! [rejected] feature -> feature (non-fast-forward)' }
+      : { code: 128, stderr: 'ssh: Could not resolve hostname example: no such host' };
+  };
+  const rejected = chooseRecovery(ctx, 'retry');
+  await commands.push();
+  assert.equal(rejected[0].allowedAction, undefined);
+  chooseRecovery(ctx, 'git push --force');
+  await commands.push();
+  chooseRecovery(ctx, 'retry', () => git('remote', 'set-url', 'origin', '.git/other.git'));
+  await commands.push();
+  assert.equal(attempts, 3);
+  assert.match(notices.at(-1)[0], /仓库状态已变化/);
+});
 
 test('AI diagnoses an unknown failure without logs and asks for optional context once', async t => {
   const { git, write, commands, notices, pi, ctx } = setup(t);
