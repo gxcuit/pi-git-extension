@@ -1,0 +1,3 @@
+[submodule ".pi/skills/pi-extensions"]
+	path = .pi/skills/pi-extensions
+	url = https://github.com/Dwsy/pi-extensions-skill.git
